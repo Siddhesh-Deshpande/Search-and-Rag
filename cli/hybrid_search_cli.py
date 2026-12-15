@@ -4,6 +4,8 @@ from lib.hybrid_search import normalize
 from lib.hybrid_search import HybridSearch
 from lib.search_utils import movies
 from langchain_openai import ChatOpenAI
+import logging
+from pydantic import BaseModel,Field
 
 llm = ChatOpenAI(model='gemini-4-hydrogen-low',api_key='123456',base_url='http://127.0.0.1:8317/v1')
 SPELL_FIX_PROMPT="""Fix any spelling errors in the user-provided movie search query below.
@@ -45,6 +47,25 @@ Examples:
 
 User query: "{query}"
 """
+
+LLM_EVALUATION_PROPMT = """Rate how relevant each result is to this query on a 0-3 scale:
+
+Query: "{query}"
+
+Results:
+{results}
+
+Scale:
+- 3: Highly relevant
+- 2: Relevant
+- 1: Marginally relevant
+- 0: Not relevant
+
+Do NOT give any numbers other than 0, 1, 2, or 3.
+
+Return the list of integer scores in the `scores` field of the `EvalScore` structured output, in the exact same order the documents were provided."""
+
+
 def query_correction(query:str)->str:
     return llm.invoke(SPELL_FIX_PROMPT.format(query=query)).content
 
@@ -53,6 +74,22 @@ def query_improvement(query:str)->str:
 
 def query_expansion(query:str)->str:
     return llm.invoke(QUERY_EXPANSION_PROPMT.format(query=query)).content
+
+class EvalScore(BaseModel):
+    scores:list[int] = Field(description="Give a score between 0-3 to each document depending upon its relevance in answering the query")
+
+def llm_evaluation(query:str,results:list[list[int,dict]])->list[list[int,dict]]:
+    response:EvalScore = llm.with_structured_output(EvalScore).invoke(LLM_EVALUATION_PROPMT.format(query=query,results=list(results[i][1]['document'] for i in range(len(results)))))
+    scores = response.scores
+    idx = 0 
+    for id,data in results:
+        if 'llm_eval_score' not in data:
+            data['llm_eval_score'] = scores[idx]
+        idx+=1
+    
+    return results
+
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Hybrid Search CLI")
@@ -95,6 +132,11 @@ def main() -> None:
         choices=['individual','batch','cross_encoder'],
         help="rerank using LLM"
     )
+    rrf_search_parser.add_argument(
+        '--evaluate',
+        action="store_true",
+        help="Rate the Search Results"
+    )
 
     args = parser.parse_args()
 
@@ -115,22 +157,24 @@ def main() -> None:
                 print(f"{results[i][1]['document']['description']}")
 
         case "rrf-search":
+            logging.info(f"Original Query: {args.query}")
             if args.enhance=='spell':
                 query = query_correction(args.query)
                 print(f"Enhanced query ({args.enhance}): '{args.query}' -> '{query}'\n")
+                logging.info(f"Enhanced query ({args.enhance}): '{args.query}' -> '{query}'\n")
             else:
                 query = args.query
             
             if args.enhance=='rewrite':
                 query = query_improvement(args.query)
-                print(f"Enhanced query ({args.enhance}): '{args.query}' -> '{query}'\n")
+                logging.info(f"Enhanced query ({args.enhance}): '{args.query}' -> '{query}'\n")
             
             else:
                 query = args.query
 
             if args.enhance=='expand':
                 query= query_expansion(args.query)
-                print(f"Enhanced query ({args.enhance}): '{args.query}' -> '{query}'\n")
+                logging.info(f"Enhanced query ({args.enhance}): '{args.query}' -> '{query}'\n")
             else:
                 query = args.query
             
@@ -149,10 +193,18 @@ def main() -> None:
 
             for i in range(len(results)):
                 print(f"{i+1}. {results[i][1]['document']['title']}")
-                print(f"Re-rank Score: {results[i][1]['rerank_score']}/10")
+                if results[i][1].get('rerank_score') is not None:
+                    print(f"Re-rank Score: {results[i][1]['rerank_score']}/10")
                 print(f"RRF Score: {results[i][1]['rrf_score']}")
                 print(f"BM25 Rank: {results[i][1]['bm25_rank']}, Semantic Rank: {results[i][1]['semantic_rank']}")
                 print(f"{results[i][1]['document']['description']}")
+            
+            if args.evaluate:
+                results = llm_evaluation(query,results)
+                for i in range(len(results)):
+                    print(f"{i+1}. {results[i][1]['document']['title']}: {results[i][1]['llm_eval_score']}/3")
+            
+
         case _:
             parser.print_help()
 

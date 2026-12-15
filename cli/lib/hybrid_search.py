@@ -1,3 +1,4 @@
+import logging
 from torch import device
 import os
 
@@ -142,6 +143,7 @@ class HybridSearch:
                 result['rerank_score']=score
             final_result.append([id,result])
         
+
         return final_result[:limit]
         
     def batch_reranking(self,query:str,results:list[list[int,dict]],limit:int):
@@ -177,6 +179,8 @@ class HybridSearch:
             print(f"RRF Score: {results[i][1]['rrf_score']}")
             print(f"BM25 Rank: {results[i][1]['bm25_rank']}, Semantic Rank: {results[i][1]['semantic_rank']}")
             print(f"{results[i][1]['document']['description']}")
+        
+        logging.info(f"Results after Cross_Encoder_Reranking  : \n\n {results[:limit]}")
 
 
 
@@ -209,4 +213,5 @@ class HybridSearch:
             combined_info[key]['rrf_score']=rrf_score(combined_info[key]['semantic_rank'])+rrf_score(combined_info[key]['bm25_rank'])
 
         result = sorted(combined_info.items(),reverse=True,key=lambda x:x[1]['rrf_score'])
+        logging.info(f"Results for RRF Search : \n\n {result[:limit]}")
         return result[:limit]    
